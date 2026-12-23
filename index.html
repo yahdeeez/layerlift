@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LayerLift — split an image into editable layers</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%237c5cff'/%3E%3Cpath d='M12 5 4 8.8 12 12.6l8-3.8L12 5Z' fill='none' stroke='%230b0e14' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='m4 12.4 8 3.8 8-3.8' fill='none' stroke='%230b0e14' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
+            <path d="m3 12 9 4.5L21 12" />
+            <path d="m3 16.5 9 4.5 9-4.5" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>LayerLift</h1>
+          <p>Split an image into editable layers</p>
+        </div>
+      </div>
+      <div class="actions">
+        <input type="file" id="fileInput" accept="image/*" hidden />
+        <button class="btn" id="openBtn" type="button">Open image</button>
+        <button class="btn" id="demoBtn" type="button">Demo picture</button>
+        <button class="btn" id="undoBtn" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+        <button class="btn" id="redoBtn" type="button" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
+        <span class="divider" aria-hidden="true"></span>
+        <button class="btn" id="exportPsdBtn" type="button" disabled title="Download a layered .psd file for Photoshop">Export PSD</button>
+        <button class="btn" id="exportPngBtn" type="button" disabled title="Download the visible layers as one flat PNG">Export PNG</button>
+        <button class="btn" id="exportZipBtn" type="button" disabled title="Download every layer as a transparent PNG inside a ZIP file">Export layers</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <main class="stage" id="stage">
+        <div class="empty" id="empty">
+          <div class="empty-card">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="3" />
+                <circle cx="8.5" cy="8.5" r="1.6" />
+                <path d="m21 15-5-5-9 9" />
+              </svg>
+            </div>
+            <h2>Drop an image here</h2>
+            <p>
+              LayerLift splits a picture into separate, movable layers by color or by object.
+              You get a layer list you can reorder, hide, rename and export as a Photoshop file.
+            </p>
+            <div class="empty-actions">
+              <button class="btn primary" id="emptyOpenBtn" type="button">Choose image</button>
+              <button class="btn" id="emptyDemoBtn" type="button">Try the demo picture</button>
+            </div>
+            <p class="empty-note">PNG, JPG or WebP · large images are scaled to 1600 px on the long side</p>
+          </div>
+        </div>
+
+        <canvas id="view" data-tool="move" hidden></canvas>
+
+        <div class="stage-status" id="status" hidden></div>
+
+        <div class="busy" id="busy" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="busyText">Splitting image into layers…</p>
+        </div>
+      </main>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <h2 class="panel-title">Split settings</h2>
+          <div class="mode-switch" role="group" aria-label="Split mode">
+            <button class="mode-btn active" id="modeColors" type="button" aria-pressed="true">By colors</button>
+            <button class="mode-btn" id="modeObjects" type="button" aria-pressed="false">By objects</button>
+          </div>
+          <div id="colorSettings">
+            <label class="field">
+              <span>Color groups <output id="colorsOut">4</output></span>
+              <input type="range" id="colorsInput" min="2" max="8" step="1" value="4" />
+            </label>
+            <label class="field">
+              <span>Max layers <output id="maxLayersOut">8</output></span>
+              <input type="range" id="maxLayersInput" min="2" max="16" step="1" value="8" />
+            </label>
+          </div>
+          <div id="objectSettings" hidden>
+            <label class="field">
+              <span>Object model</span>
+              <select id="objectModelInput" class="select-input">
+                <option value="subject">Main subject + background</option>
+                <option value="clothes">Clothes and body parts</option>
+                <option value="scene">Scene classes</option>
+              </select>
+            </label>
+            <p class="mode-note" id="objectModelNote">
+              Finds the background and the main subjects with an AI model that runs in your browser.
+              No upload, no account. First use downloads about 70 MB; after that it is cached.
+            </p>
+            <p class="mode-note mode-tip" id="objectModelTip">
+              Best with photos that have a clear subject, such as a person, animal or object.
+            </p>
+          </div>
+          <button class="btn wide" id="resplitBtn" type="button" disabled title="Replaces the current layers with a new split">
+            Split again
+          </button>
+        </section>
+
+        <section class="panel layers-panel">
+          <h2 class="panel-title">Layers <span class="count" id="layerCount">0</span></h2>
+          <div class="tool-box">
+            <div class="tool-switch" role="group" aria-label="Editing tool">
+              <button class="mode-btn tool-btn active" id="toolMove" type="button" aria-pressed="true" title="Select and drag layers">Move</button>
+              <button class="mode-btn tool-btn" id="toolBrush" type="button" aria-pressed="false" title="Paint on the selected layer">Brush</button>
+              <button class="mode-btn tool-btn" id="toolEraser" type="button" aria-pressed="false" title="Erase pixels from the selected layer">Eraser</button>
+            </div>
+            <div class="brush-controls" id="brushControls" hidden>
+              <label class="field brush-size-field">
+                <span>Size <output id="brushSizeOut">24</output></span>
+                <input type="range" id="brushSizeInput" min="1" max="80" step="1" value="24" />
+              </label>
+              <label class="brush-color-field" id="brushColorField">
+                <span>Color</span>
+                <input type="color" id="brushColorInput" value="#ffffff" />
+              </label>
+            </div>
+          </div>
+          <div class="layer-controls">
+            <label class="opacity-field">
+              <span>Opacity</span>
+              <input type="range" id="opacityInput" min="0" max="100" step="1" value="100" disabled />
+              <output id="opacityOut">—</output>
+            </label>
+            <div class="control-buttons">
+              <button class="btn tiny" id="upBtn" type="button" disabled title="Move the selected layer up">Up</button>
+              <button class="btn tiny" id="downBtn" type="button" disabled title="Move the selected layer down">Down</button>
+              <button class="btn tiny" id="dupBtn" type="button" disabled title="Duplicate the selected layer">Copy</button>
+              <button class="btn tiny danger" id="deleteBtn" type="button" disabled title="Delete the selected layer">Delete</button>
+            </div>
+          </div>
+          <ul class="layer-list" id="layerList"></ul>
+          <p class="hint">
+            Move: drag a layer on the canvas. Arrow keys nudge it by 1 px (Shift = 10 px).
+            Brush and Eraser paint on the selected layer. Double-click a name to rename it.
+            Ctrl+Z undoes, Ctrl+Shift+Z redoes.
+          </p>
+        </section>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
