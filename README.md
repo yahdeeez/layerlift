@@ -23,6 +23,16 @@ Everything runs in the browser. No server, no account, no image upload.
 
 ## Run it
 
+### Online (GitHub Pages)
+
+Open https://yahdeeez.github.io/layerlift/ in a modern browser.
+
+Every push to `main` rebuilds and publishes the app with the workflow in
+`.github/workflows/deploy.yml`. In the repository settings, **Pages** must
+use **GitHub Actions** as the source.
+
+### On your computer
+
 ```bash
 npm install
 npm run dev

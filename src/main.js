@@ -136,7 +136,7 @@ function ensureServiceWorker() {
   if (!serviceWorkerPromise) {
     serviceWorkerPromise = Promise.race([
       navigator.serviceWorker
-        .register('/sw.js')
+        .register(`${import.meta.env.BASE_URL}sw.js`)
         .then(() => navigator.serviceWorker.ready)
         .then(() => true),
       new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
@@ -1138,7 +1138,7 @@ function loadDemoPhoto() {
     const img = new Image();
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Could not load the demo photo.'));
-    img.src = '/demo-photo.jpg';
+    img.src = `${import.meta.env.BASE_URL}demo-photo.jpg`;
   });
 }
 
