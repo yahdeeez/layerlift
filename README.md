@@ -6,7 +6,7 @@ rename, reorder and change the opacity of each layer, paint on a layer with
 a brush or eraser, undo and redo your changes, and export the result as a
 layered `.psd` file, a flat PNG, or a ZIP of transparent PNGs.
 
-There are two split modes:
+There are three split modes:
 
 - **By colors** — groups pixels by color and connected region. Works on
   any image and runs instantly.
@@ -18,6 +18,10 @@ There are two split modes:
     **Upper clothes**, **Pants**, **Shoes** and **Bag**.
   - **Scene classes** — named layers such as **Sky**, **Mountain**,
     **Ground**, **Building**, **Tree** and **Person**.
+- **By text** — runs a local text detection model in the browser. It finds
+  text lines on cards, documents and signs and puts each line on its own
+  pixel layer (`Text line 1`, `Text line 2`, …). It does not read or
+  change the text.
 
 Everything runs in the browser. No server, no account, no image upload.
 
@@ -60,6 +64,10 @@ npm run preview
      The first run with a model downloads it (about 44 MB for the subject
      model, 28 MB for clothes, 4 MB for scene). After that the model is
      cached and a split takes a few seconds.
+   - **By text**: press **Find text again**. The first run downloads the
+     text detector (about 5 MB). After that it is cached and a split takes
+     a few seconds. In this mode the demo button draws a made-up sample
+     card with text.
 3. Edit the layers:
    - Click a layer in the list, then drag it on the canvas to move it.
    - Arrow keys move the selected layer by 1 px. Hold **Shift** for 10 px.
@@ -177,6 +185,42 @@ layer. If the model finds nothing clear, the image stays on one
 Class edges are hard (one pixel belongs to one layer). The subject model
 keeps soft edges; the two segmentation models do not.
 
+## How text mode works
+
+The code is in `src/textWorker.js` (model runner and worker) and
+`src/textDetect.js` (input preparation and box decoding). The app uses
+[`PaddlePaddle/PP-OCRv5_mobile_det_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx),
+a DBNet text line detector (about 5 MB, Apache-2.0). Transformers.js has
+no DBNet pipeline, so the worker runs `inference.onnx` directly with ONNX
+Runtime Web on WebAssembly. The model is cached by the service worker in
+`layerlift-models-v1`.
+
+1. **Input.** The image is scaled so the long side is at most 960 px, both
+   sides are rounded to multiples of 32, and pixels are made BGR,
+   ImageNet-normalised float32 values. The model returns a text
+   probability map of the same size.
+2. **Text regions.** Pixels with probability above 0.3 are grouped into
+   connected regions. A region is kept if its mean probability is at least
+   0.6 and it has at least 6 pixels on the map.
+3. **Unclip.** The map marks the shrunk core of the letters. Each region
+   box is grown on every side by `area × 1.5 / perimeter` (the PaddleOCR
+   unclip rule) and mapped back to source pixels.
+4. **Line merge.** Pieces of one line that the model split (for example
+   characters of a word with a tiny gap) are joined. Boxes almost fully
+   inside a bigger box are removed. Boxes are sorted top to bottom, then
+   left to right, and get a 2 px margin.
+5. **Layers.** Each line becomes a pixel layer named `Text line N`, cropped
+   from the original pixels inside its box (the box includes a little card
+   background around the letters). The bottom **Background** layer is the
+   image with all line boxes cut out (transparent), so with every layer
+   visible the canvas matches the input, and hiding or moving a line
+   removes that strip from the card. If no line is found, the image stays
+   on one `Original image` layer.
+
+The text is pixels only. The app has no OCR (text reading) step, so layer
+names are `Text line 1`, `Text line 2`, and so on. You can rename a layer
+after you read the line.
+
 ## Undo and redo
 
 The history is in `src/main.js`.
@@ -213,6 +257,8 @@ The painting code is in `src/main.js`.
 - Color mode: automatic color + region segmentation with tunable settings
 - Object mode: three local AI models — main subject + background, clothes
   and body parts, scene classes
+- Text mode: local text detection model puts each text line on its own
+  named pixel layer
 - Layer panel: select, show/hide, opacity, reorder, duplicate, delete, rename
 - Brush and eraser on the selected layer
 - Undo/redo with buttons and keyboard shortcuts (40 steps per image)
@@ -238,6 +284,15 @@ The painting code is in `src/main.js`.
   about 44 MB (subject), 28 MB (clothes) or 4 MB (scene), plus the shared
   ONNX Runtime files. After that the service worker cache is used, unless
   the site data is cleared.
+- Text mode needs an internet connection the first time it is used: about
+  5 MB for the text detector, plus the shared ONNX Runtime files. After
+  that the service worker cache is used, unless the site data is cleared.
+- Text mode finds text boxes, not letters. It does not read the text, so
+  names are `Text line 1`, `Text line 2`, … and each layer includes the
+  card background inside its box. Text set at a steep angle, very small
+  text or text on a busy photo background can be missed or joined.
+- The text model only runs on the CPU (WebAssembly). After the model is
+  cached, a split usually takes 1–5 seconds.
 - Object mode runs on the CPU (WebAssembly) and takes roughly 2–15 seconds
   per image on a typical laptop after the model is cached. The page stays
   usable while it works.
@@ -257,7 +312,9 @@ The painting code is in `src/main.js`.
 | `src/segment.js` | Color clustering + region merging algorithm |
 | `src/objects.js` | Subject mask to layer regions: connected subjects, size limits |
 | `src/objectWorker.js` | Runs the three object models in a Web Worker |
-| `src/main.js` | UI state, layer editing, undo/redo, brush and eraser, canvas drawing, class layers |
+| `src/textWorker.js` | Runs the text detection model in a Web Worker |
+| `src/textDetect.js` | Text mode input preparation and DBNet box decoding |
+| `src/main.js` | UI state, layer editing, undo/redo, brush and eraser, canvas drawing, class layers, text layers |
 | `src/export.js` | PSD, PNG and ZIP export |
 | `public/sw.js` | Service worker: caches model files and ONNX Runtime WASM files |
 | `public/demo-photo.jpg` | Demo photo for object mode (Pexels photo 5965592, free to use) |
@@ -266,6 +323,8 @@ The painting code is in `src/main.js`.
 
 - Add one more model key to `src/objectWorker.js` and `OBJECT_MODEL_INFO`
   in `src/main.js` (for example a pet or car parts model).
+- Add a text recognition (OCR) model after text detection to name each
+  layer with its words, or to make a searchable copy of the text.
 - Import an existing PSD and keep editing its layers
 - Save the layer project in the browser (IndexedDB) so a reload keeps your edits
 - Brush hardness / soft edge and a "fill" tool

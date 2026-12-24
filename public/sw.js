@@ -1,4 +1,4 @@
-// sw.js — service worker that keeps the local object models cached across visits.
+// sw.js — service worker that keeps the local models cached across visits.
 // It only touches model downloads from Hugging Face and the ONNX runtime WASM files.
 // Image files and app code are never cached here.
 
@@ -8,6 +8,7 @@ const MODEL_PREFIXES = [
   'https://huggingface.co/onnx-community/ormbg-ONNX/',
   'https://huggingface.co/Xenova/segformer_b2_clothes/',
   'https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/',
+  'https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/',
 ];
 
 self.addEventListener('install', () => {

@@ -376,7 +376,7 @@ button {
 
 .mode-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: 4px;
   padding: 4px;
   margin-bottom: 14px;
@@ -386,12 +386,12 @@ button {
 }
 
 .mode-btn {
-  padding: 7px 8px;
+  padding: 7px 6px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;

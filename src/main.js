@@ -35,8 +35,10 @@ const maxLayersOut = document.getElementById('maxLayersOut');
 const resplitBtn = document.getElementById('resplitBtn');
 const modeColors = document.getElementById('modeColors');
 const modeObjects = document.getElementById('modeObjects');
+const modeText = document.getElementById('modeText');
 const colorSettings = document.getElementById('colorSettings');
 const objectSettings = document.getElementById('objectSettings');
+const textSettings = document.getElementById('textSettings');
 const objectModelInput = document.getElementById('objectModelInput');
 const objectModelNote = document.getElementById('objectModelNote');
 const objectModelTip = document.getElementById('objectModelTip');
@@ -64,7 +66,7 @@ const viewCtx = view.getContext('2d');
 
 // ---- State ----
 const state = {
-  mode: 'colors', // 'colors' or 'objects'
+  mode: 'colors', // 'colors', 'objects' or 'text'
   sourceCanvas: null,
   width: 0,
   height: 0,
@@ -1090,12 +1092,174 @@ async function splitObjects() {
   }
 }
 
+// ---- Text mode: local text line detector in a Web Worker ----
+let textWorker = null;
+let textRequestId = 0;
+let pendingTextRequest = null;
+
+function getTextWorker() {
+  if (textWorker) return textWorker;
+  textWorker = new Worker(new URL('./textWorker.js', import.meta.url), { type: 'module' });
+  textWorker.addEventListener('message', (event) => {
+    const msg = event.data;
+    const pending = pendingTextRequest;
+    if (!pending || msg.id !== pending.id) return;
+    if (msg.type === 'progress') {
+      const pct = Math.max(0, Math.min(100, Math.round(msg.progress || 0)));
+      setBusy(true, `Loading the text model… ${pct}%`);
+    } else if (msg.type === 'stage') {
+      if (msg.stage === 'inference') setBusy(true, 'Finding text lines…');
+      else setBusy(true, 'Loading the text model…');
+    } else if (msg.type === 'result') {
+      pendingTextRequest = null;
+      pending.resolve(msg);
+    } else if (msg.type === 'error') {
+      pendingTextRequest = null;
+      pending.reject(new Error(msg.message || 'The text detector failed.'));
+    }
+  });
+  textWorker.addEventListener('error', (event) => {
+    const pending = pendingTextRequest;
+    if (pending) {
+      pendingTextRequest = null;
+      pending.reject(new Error(event.message || 'The text worker failed.'));
+    }
+  });
+  return textWorker;
+}
+
+function detectTextLines(imageData) {
+  return new Promise((resolve, reject) => {
+    const worker = getTextWorker();
+    const id = ++textRequestId;
+    pendingTextRequest = { id, resolve, reject };
+    const pixels = imageData.data.slice();
+    worker.postMessage(
+      { type: 'detect', id, width: imageData.width, height: imageData.height, pixels: pixels.buffer },
+      [pixels.buffer]
+    );
+  });
+}
+
+// Each text line becomes a pixel layer cropped to its box. The bottom
+// "Background" layer is the image with those boxes cut out, so the stack
+// still matches the input, and hiding a line removes it from the card.
+function buildTextLayers(boxes, original) {
+  const W = state.width;
+  const H = state.height;
+  const clean = boxes.filter(
+    (b) => b.w >= 1 && b.h >= 1 && b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H
+  );
+  if (!clean.length) return { layers: [], textCount: 0 };
+
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  const bgCtx = bgCanvas.getContext('2d', { willReadFrequently: true });
+  bgCtx.putImageData(new ImageData(new Uint8ClampedArray(original), W, H), 0, 0);
+  for (const box of clean) bgCtx.clearRect(box.x, box.y, box.w, box.h);
+
+  const colorOf = (box) => {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let n = 0;
+    const step = Math.max(1, Math.floor((box.w * box.h) / 2000));
+    for (let yy = 0; yy < box.h; yy++) {
+      for (let xx = 0; xx < box.w; xx += step) {
+        const o = ((box.y + yy) * W + box.x + xx) * 4;
+        if (original[o + 3] < 16) continue;
+        r += original[o];
+        g += original[o + 1];
+        b += original[o + 2];
+        n++;
+      }
+    }
+    return n ? [Math.round(r / n), Math.round(g / n), Math.round(b / n)] : [128, 128, 128];
+  };
+
+  const textLayers = clean.map((box, index) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = box.w;
+    canvas.height = box.h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(state.sourceCanvas, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+    return {
+      id: layerIdCounter++,
+      name: `Text line ${index + 1}`,
+      visible: true,
+      opacity: 1,
+      canvas,
+      ctx,
+      x: box.x,
+      y: box.y,
+      area: box.w * box.h,
+      color: colorOf(box),
+    };
+  });
+
+  // Bottom to top: Background, then the lines in reverse so line 1 is at the
+  // top of the layer list.
+  const layers = [
+    {
+      id: layerIdCounter++,
+      name: 'Background',
+      visible: true,
+      opacity: 1,
+      canvas: bgCanvas,
+      ctx: bgCtx,
+      x: 0,
+      y: 0,
+      area: W * H,
+      color: [128, 128, 128],
+    },
+    ...textLayers.reverse(),
+  ];
+  return { layers, textCount: textLayers.length };
+}
+
+async function splitText() {
+  setBusy(true, 'Loading the text model…');
+  await nextFrame();
+  try {
+    await ensureServiceWorker();
+    const imageData = state.sourceCanvas
+      .getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, state.width, state.height);
+    const result = await detectTextLines(imageData);
+
+    setBusy(true, 'Building layers…');
+    await nextFrame();
+
+    const built = buildTextLayers(result.boxes || [], imageData.data);
+    if (!built.textCount) {
+      ensureFallbackLayer();
+      showToast('No text lines were found. The image stayed on one Original image layer.', true);
+      return false;
+    }
+    applyLayers(built.layers);
+    const lines = `${built.textCount} text line${built.textCount === 1 ? '' : 's'}`;
+    showToast(`Found ${lines}. Each line is its own layer.`);
+    return true;
+  } catch (err) {
+    console.error(err);
+    ensureFallbackLayer();
+    showToast('Could not run the text detector. Check your internet connection, or use color mode.', true);
+    return false;
+  } finally {
+    setBusy(false);
+    renderControls();
+  }
+}
+
 async function splitByActiveMode({ confirmReplace = false } = {}) {
   if (!state.sourceCanvas || state.busy) return false;
   if (confirmReplace && state.layers.length && !window.confirm('Replace the current layers with a new split?')) {
     return false;
   }
-  return state.mode === 'objects' ? splitObjects() : splitColors();
+  if (state.mode === 'objects') return splitObjects();
+  if (state.mode === 'text') return splitText();
+  return splitColors();
 }
 
 async function useSource(source, loadingText) {
@@ -1145,9 +1309,19 @@ function loadDemoPhoto() {
 async function loadDemo() {
   if (state.busy) return;
   try {
-    const objects = state.mode === 'objects';
-    const source = objects ? await loadDemoPhoto() : makeDemoImage();
-    await useSource(source, objects ? 'Loading the demo photo…' : 'Drawing the demo picture…');
+    let source;
+    let loadingText;
+    if (state.mode === 'objects') {
+      source = await loadDemoPhoto();
+      loadingText = 'Loading the demo photo…';
+    } else if (state.mode === 'text') {
+      source = makeDemoCard();
+      loadingText = 'Drawing the demo card…';
+    } else {
+      source = makeDemoImage();
+      loadingText = 'Drawing the demo picture…';
+    }
+    await useSource(source, loadingText);
   } catch (err) {
     console.error(err);
     showToast('Could not load the demo picture.', true);
@@ -1155,6 +1329,7 @@ async function loadDemo() {
 }
 
 function getResplitLabel() {
+  if (state.mode === 'text') return 'Find text again';
   if (state.mode !== 'objects') return 'Split again';
   return OBJECT_MODEL_INFO[currentObjectModel()].button;
 }
@@ -1164,7 +1339,9 @@ function refreshSplitUI() {
   resplitBtn.title =
     state.mode === 'objects'
       ? 'Runs the selected local model and replaces the current layers'
-      : 'Replaces the current layers with a new split';
+      : state.mode === 'text'
+        ? 'Finds text lines with the local model and replaces the current layers'
+        : 'Replaces the current layers with a new split';
 }
 
 function updateObjectModelUI() {
@@ -1175,18 +1352,25 @@ function updateObjectModelUI() {
 }
 
 function setMode(mode) {
-  if (state.busy || (mode !== 'colors' && mode !== 'objects') || mode === state.mode) return;
+  if (state.busy || (mode !== 'colors' && mode !== 'objects' && mode !== 'text') || mode === state.mode) {
+    return;
+  }
   state.mode = mode;
+  const colors = mode === 'colors';
   const objects = mode === 'objects';
-  modeColors.classList.toggle('active', !objects);
+  const text = mode === 'text';
+  modeColors.classList.toggle('active', colors);
   modeObjects.classList.toggle('active', objects);
-  modeColors.setAttribute('aria-pressed', String(!objects));
+  modeText.classList.toggle('active', text);
+  modeColors.setAttribute('aria-pressed', String(colors));
   modeObjects.setAttribute('aria-pressed', String(objects));
-  colorSettings.hidden = objects;
+  modeText.setAttribute('aria-pressed', String(text));
+  colorSettings.hidden = !colors;
   objectSettings.hidden = !objects;
+  textSettings.hidden = !text;
   refreshSplitUI();
-  demoBtn.textContent = objects ? 'Demo photo' : 'Demo picture';
-  emptyDemoBtn.textContent = objects ? 'Try the demo photo' : 'Try the demo picture';
+  demoBtn.textContent = text ? 'Demo card' : objects ? 'Demo photo' : 'Demo picture';
+  emptyDemoBtn.textContent = text ? 'Try the demo card' : objects ? 'Try the demo photo' : 'Try the demo picture';
   renderLayerList();
 }
 
@@ -1474,6 +1658,7 @@ maxLayersInput.addEventListener('input', () => {
 });
 modeColors.addEventListener('click', () => setMode('colors'));
 modeObjects.addEventListener('click', () => setMode('objects'));
+modeText.addEventListener('click', () => setMode('text'));
 resplitBtn.addEventListener('click', () => {
   if (!state.busy) splitByActiveMode({ confirmReplace: true });
 });
@@ -1644,6 +1829,66 @@ function drawCloud(ctx, x, y, s) {
   ctx.ellipse(x - 45 * s, y + 8 * s, 38 * s, 20 * s, 0, 0, Math.PI * 2);
   ctx.ellipse(x + 48 * s, y + 8 * s, 42 * s, 20 * s, 0, 0, Math.PI * 2);
   ctx.fill();
+}
+
+// ---- Demo card (made-up text lines, good for showing text mode) ----
+function makeDemoCard() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 960;
+  canvas.height = 600;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#dbe4f0';
+  ctx.fillRect(0, 0, 960, 600);
+
+  // Card body
+  ctx.fillStyle = '#f8fbff';
+  ctx.beginPath();
+  ctx.roundRect(30, 30, 900, 540, 28);
+  ctx.fill();
+  ctx.strokeStyle = '#b9c7da';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Header band
+  ctx.fillStyle = '#2f5fa8';
+  ctx.beginPath();
+  ctx.roundRect(30, 30, 900, 112, [28, 28, 0, 0]);
+  ctx.fill();
+
+  // Simple avatar on the right (no text)
+  ctx.fillStyle = '#e3edf9';
+  ctx.beginPath();
+  ctx.arc(790, 330, 96, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#9fb6d4';
+  ctx.beginPath();
+  ctx.arc(790, 302, 36, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(790, 408, 62, 46, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // Text lines
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 46px Arial, sans-serif';
+  ctx.fillText('CITY LIBRARY CARD', 70, 104);
+
+  ctx.fillStyle = '#1b2430';
+  ctx.font = 'bold 38px Arial, sans-serif';
+  ctx.fillText('Name: Alex Example', 70, 220);
+
+  ctx.font = '34px Arial, sans-serif';
+  ctx.fillText('Member No: 1234 5678', 70, 300);
+  ctx.fillText('Valid until: 12/2029', 70, 370);
+  ctx.fillText('Address: 12 Example Street', 70, 440);
+
+  ctx.fillStyle = '#5b6b80';
+  ctx.font = '22px Arial, sans-serif';
+  ctx.fillText('Sample card - not a real ID', 70, 528);
+
+  return canvas;
 }
 
 // ---- Start ----
